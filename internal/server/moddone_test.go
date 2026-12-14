@@ -57,12 +57,19 @@ func TestDoneMark(t *testing.T) {
 	t.Setenv("TERMINATR_HOME", t.TempDir())
 	p := newWatchProject(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	stamp := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
-	day := 24 * time.Hour
+	// Keep the archived-range dates in deliberate calendar months.
+	oldMonth := time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, time.UTC).AddDate(0, -4, 0)
+	newer, acted, older := oldMonth.AddDate(0, 0, 19), oldMonth.AddDate(0, 0, 14), oldMonth.AddDate(0, 0, 9)
+	boundary := oldMonth.AddDate(0, 0, -1) // Last day of the preceding month.
+	dates := make([]time.Time, 0, 10)
+	for i := range 7 {
+		dates = append(dates, now.AddDate(0, 0, -i))
+	}
+	dates = append(dates, newer, older, boundary.AddDate(0, 0, -5))
 	var board strings.Builder
 	board.WriteString("# Tasks\n\n## Done\n\n")
-	for i, d := range []time.Duration{0, day, 2 * day, 3 * day, 4 * day, 5 * day, 6 * day, 100 * day, 110 * day} {
-		fmt.Fprintf(&board, "### T%d Done\nstatus: done · updated: %s\ndone_at: %s\n\n", i+1, now.Add(-d).Format(time.DateOnly), stamp(d))
+	for i, d := range dates {
+		fmt.Fprintf(&board, "### T%d Done\nstatus: done · updated: %s\ndone_at: %s\n\n", i+1, d.Format(time.DateOnly), d.Format(time.RFC3339))
 	}
 	if err := os.WriteFile(p.Tasks().TasksPath(), []byte(board.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -74,7 +81,7 @@ func TestDoneMark(t *testing.T) {
 		if perr != nil {
 			t.Fatal(perr)
 		}
-		mods, err := modDone(p, modapi.DoneOptions{Groups: true}, now.Local())
+		mods, err := modDone(p, modapi.DoneOptions{Groups: true}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,20 +96,27 @@ func TestDoneMark(t *testing.T) {
 	if got, mods := read(); got.Mark != nil || mods.Mark != nil {
 		t.Fatalf("a project nobody acted on has a line: %+v %+v", got.Mark, mods.Mark)
 	}
-	journal(stamp(time.Hour) + " coordinator task.add T1 x\n")
+	journal(now.Add(-time.Hour).Format(time.RFC3339) + " coordinator task.add T1 x\n")
 	if got, _ := read(); got.Mark != nil {
 		t.Fatalf("coordinator lines made a line: %+v", got.Mark)
 	}
+	// The preceding month holds the marker but no rows above it.
+	journal(boundary.Format(time.RFC3339) + " human (iphone: DUO) session.prompt c-1 x\n")
+	if got, mods := read(); got.Mark == nil || mods.Mark == nil ||
+		got.Mark.Between || mods.Mark.Between || got.Mark.Group != mods.Mark.Group ||
+		got.Mark.Rows != 0 || mods.Mark.Rows != 0 {
+		t.Fatalf("month boundary mark %+v, mod's %+v", got.Mark, mods.Mark)
+	}
 	// Older than the open days, in the fold of T8 and T9.
-	journal(stamp(105*day) + " human (iphone: DUO) session.prompt c-1 x\n")
+	journal(acted.Format(time.RFC3339) + " human (iphone: DUO) session.prompt c-1 x\n")
 	got, mods := read()
-	if got.Mark == nil || mods.Mark == nil || got.Mark.Group != mods.Mark.Group || got.Mark.Rows != 1 || !strings.HasSuffix(got.Mark.Title, "on the iPhone") {
+	if got.Mark == nil || mods.Mark == nil || got.Mark.Group != mods.Mark.Group || got.Mark.Rows != 1 || mods.Mark.Rows != 1 || !strings.HasSuffix(got.Mark.Title, "on the iPhone") {
 		t.Fatalf("mark %+v, mod's %+v", got.Mark, mods.Mark)
 	}
 	if g := got.Groups[got.Mark.Group]; !g.Open || len(g.Tasks) != g.Count {
 		t.Errorf("the fold holding the line: %+v", g)
 	}
-	if got.Mark.At != stamp(105*day) {
+	if got.Mark.At != acted.Format(time.RFC3339) {
 		t.Errorf("at %s", got.Mark.At)
 	}
 	// Acted since the last task finished: no line, and the fold folds again.
